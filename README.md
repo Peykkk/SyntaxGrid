@@ -1,11 +1,9 @@
 <div align="center">
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+  <h1>Syntax Grid</h2>
 
-  <h1>Built with AI Studio</h2>
+  <p>Syntax Grid is Educational websites for ICTE student can learn and expand their skills with quiz game with coding, SQL, and cybersecurity simulations, real-time multiplayer battles, RBAC, badges, daily streaks, and live leaderboards.</p>
 
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
+  <a href="[https://aistudio.google.com/apps](https://syntaxgrid.ai.studio)">Explore Now!</a>
 
 </div>
