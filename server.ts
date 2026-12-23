@@ -15,7 +15,12 @@ import type {
   RoomSummary,
 } from './src/data/types';
 import { evaluateBattleSubmission, type BattleSubmissionPayload } from './src/game/battleEvaluator';
-import { buildVerificationEmailContent, createEmailCodeStore } from './src/lib/emailCodeStore';
+import {
+  buildVerificationEmailContent,
+  createEmailCodeStore,
+  createIpRateLimiter,
+  createPreSignupTokenStore,
+} from './src/lib/emailCodeStore';
 import { createScoringStore } from './src/lib/serverScoring';
 
 interface ClientMeta {
@@ -63,6 +68,9 @@ const clients = new Map<string, ClientMeta>();
 const lobbySubscribers = new Set<string>();
 const emailCodeStore = createEmailCodeStore();
 const scoringSecret = process.env.SCORING_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const preSignupTokenStore = createPreSignupTokenStore(scoringSecret);
+const preSignupSendIpLimiter = createIpRateLimiter({ maxRequests: 12, windowMs: 60 * 60 * 1000 });
+const preSignupVerifyIpLimiter = createIpRateLimiter({ maxRequests: 30, windowMs: 60 * 60 * 1000 });
 const scoringStore = createScoringStore(scoringSecret);
 
 interface VerifiedFirebaseUser {
@@ -651,6 +659,146 @@ async function startServer(): Promise<void> {
       .filter((r) => !r.vsBot && r.status === 'waiting')
       .map(toRoomSummary);
     res.json({ rooms: openRooms, onlinePlayers: clients.size });
+  });
+
+  function normalizePreSignupEmail(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed.length < 5 || trimmed.length > 120) return null;
+    const at = trimmed.indexOf('@');
+    if (at <= 0 || at !== trimmed.lastIndexOf('@') || at >= trimmed.length - 3) return null;
+    if (/\s/.test(trimmed)) return null;
+    const domain = trimmed.slice(at + 1);
+    if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) return null;
+    return trimmed;
+  }
+
+  function getClientIp(req: express.Request): string {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim().length > 0) {
+      return fwd.split(',')[0].trim();
+    }
+    return req.socket.remoteAddress ?? 'unknown';
+  }
+
+  app.post('/api/verification/pre-signup/send', async (req, res) => {
+    const email = normalizePreSignupEmail(req.body?.email);
+    if (!email) {
+      res.status(400).json({
+        delivered: false,
+        configured: getEmailDeliveryProvider() !== null,
+        message: 'Enter a valid email address before requesting a verification code.',
+      });
+      return;
+    }
+
+    const provider = getEmailDeliveryProvider();
+    if (!provider) {
+      res.status(503).json({
+        delivered: false,
+        configured: false,
+        message:
+          '6-digit email verification delivery is not configured on this server yet. Contact the administrator to configure SMTP or Resend credentials.',
+      });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    const ipCheck = preSignupSendIpLimiter.allow(ip);
+    if (!ipCheck.ok) {
+      res.status(429).json({
+        delivered: false,
+        configured: true,
+        retryAfterSeconds: ipCheck.retryAfterSeconds,
+        message: 'Too many verification code requests from this network. Please try again later.',
+      });
+      return;
+    }
+
+    const storeKey = `pre:${email}`;
+    const issued = emailCodeStore.issue(storeKey, email);
+    if (!issued.ok) {
+      preSignupSendIpLimiter.rollback(ip);
+      res.status(issued.status).json({
+        delivered: false,
+        configured: true,
+        retryAfterSeconds: issued.retryAfterSeconds,
+        message: issued.message,
+      });
+      return;
+    }
+
+    const displayName =
+      typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 40) : 'Student';
+    try {
+      await deliverVerificationCodeEmail({
+        to: email,
+        code: issued.code,
+        displayName,
+      });
+      res.json({
+        delivered: true,
+        configured: true,
+        email,
+        expiresAt: issued.expiresAt,
+      });
+    } catch {
+      emailCodeStore.rollbackIssue(storeKey);
+      preSignupSendIpLimiter.rollback(ip);
+      res.status(502).json({
+        delivered: false,
+        configured: true,
+        message: 'Could not send the verification code email right now. Please try again shortly.',
+      });
+    }
+  });
+
+  app.post('/api/verification/pre-signup/verify', (req, res) => {
+    const email = normalizePreSignupEmail(req.body?.email);
+    if (!email) {
+      res.status(400).json({ verified: false, message: 'Enter a valid email address.' });
+      return;
+    }
+
+    const ipCheck = preSignupVerifyIpLimiter.allow(getClientIp(req));
+    if (!ipCheck.ok) {
+      res.status(429).json({
+        verified: false,
+        message: 'Too many verification attempts from this network. Please wait and try again.',
+      });
+      return;
+    }
+
+    const rawCode = typeof req.body?.code === 'string' ? req.body.code : '';
+    const storeKey = `pre:${email}`;
+    const result = emailCodeStore.verify(storeKey, email, rawCode);
+    if (!result.ok) {
+      res.status(result.status).json({ verified: false, message: result.message });
+      return;
+    }
+
+    const issuedToken = preSignupTokenStore.issue(email);
+    res.json({
+      verified: true,
+      email,
+      verificationToken: issuedToken.token,
+      expiresAt: issuedToken.expiresAt,
+    });
+  });
+
+  app.post('/api/verification/pre-signup/consume', (req, res) => {
+    const email = normalizePreSignupEmail(req.body?.email);
+    const token = typeof req.body?.verificationToken === 'string' ? req.body.verificationToken : '';
+    if (!email || !token) {
+      res.status(400).json({ ok: false, message: 'Verify your 6-digit email code before creating your account.' });
+      return;
+    }
+    const result = preSignupTokenStore.consume(token, email);
+    if (!result.ok) {
+      res.status(403).json({ ok: false, message: result.message });
+      return;
+    }
+    res.json({ ok: true, email: result.email });
   });
 
   app.get('/api/verification/status', async (req, res) => {

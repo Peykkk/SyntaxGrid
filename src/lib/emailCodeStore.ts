@@ -229,3 +229,137 @@ export function createEmailCodeStore() {
     },
   };
 }
+
+export const PRE_SIGNUP_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+export interface PreSignupTokenResult {
+  ok: true;
+  email: string;
+}
+
+export interface PreSignupTokenError {
+  ok: false;
+  message: string;
+}
+
+function base64UrlEncode(input: string): string {
+  return Buffer.from(input, 'utf8').toString('base64url');
+}
+
+function base64UrlDecode(input: string): string {
+  return Buffer.from(input, 'base64url').toString('utf8');
+}
+
+function signTokenPayload(encodedPayload: string, secret: string): string {
+  return crypto.createHmac('sha256', secret).update(encodedPayload).digest('base64url');
+}
+
+/**
+ * Issues and consumes single-use HMAC-SHA256 pre-signup verification tokens bound to
+ * an exact normalized email address so users cannot register before proving inbox ownership
+ * or swap/replay tokens across emails.
+ */
+export function createPreSignupTokenStore(secret: string) {
+  const consumedNonces = new Map<string, number>();
+
+  function pruneConsumed(now: number): void {
+    for (const [nonce, exp] of consumedNonces.entries()) {
+      if (exp <= now) consumedNonces.delete(nonce);
+    }
+    capMapSize(consumedNonces, MAX_STORED_USERS);
+  }
+
+  return {
+    issue(email: string, now = Date.now()): { token: string; expiresAt: number } {
+      pruneConsumed(now);
+      const normalizedEmail = email.trim().toLowerCase();
+      const expiresAt = now + PRE_SIGNUP_TOKEN_TTL_MS;
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const payload = JSON.stringify({ e: normalizedEmail, n: nonce, exp: expiresAt });
+      const encoded = base64UrlEncode(payload);
+      const sig = signTokenPayload(encoded, secret);
+      return { token: `${encoded}.${sig}`, expiresAt };
+    },
+
+    consume(token: string, email: string, now = Date.now()): PreSignupTokenResult | PreSignupTokenError {
+      pruneConsumed(now);
+      const raw = token.trim();
+      const dotIdx = raw.indexOf('.');
+      if (dotIdx <= 0 || dotIdx === raw.length - 1 || raw.indexOf('.', dotIdx + 1) !== -1) {
+        return { ok: false, message: 'Invalid email verification token. Verify your 6-digit code again.' };
+      }
+
+      const encoded = raw.slice(0, dotIdx);
+      const submittedSig = raw.slice(dotIdx + 1);
+      const expectedSig = signTokenPayload(encoded, secret);
+      const subBuf = Buffer.from(submittedSig, 'utf8');
+      const expBuf = Buffer.from(expectedSig, 'utf8');
+      if (subBuf.length !== expBuf.length || !crypto.timingSafeEqual(subBuf, expBuf)) {
+        return { ok: false, message: 'Invalid email verification token. Verify your 6-digit code again.' };
+      }
+
+      let parsed: { e?: unknown; n?: unknown; exp?: unknown };
+      try {
+        parsed = JSON.parse(base64UrlDecode(encoded)) as { e?: unknown; n?: unknown; exp?: unknown };
+      } catch {
+        return { ok: false, message: 'Malformed email verification token. Verify your 6-digit code again.' };
+      }
+
+      const tokenEmail = typeof parsed.e === 'string' ? parsed.e.trim().toLowerCase() : '';
+      const nonce = typeof parsed.n === 'string' ? parsed.n : '';
+      const exp = typeof parsed.exp === 'number' ? parsed.exp : 0;
+      const normalizedEmail = email.trim().toLowerCase();
+
+      if (!tokenEmail || !nonce || exp <= now) {
+        return { ok: false, message: 'Your email verification expired. Request and verify a new 6-digit code.' };
+      }
+      if (tokenEmail !== normalizedEmail) {
+        return { ok: false, message: 'This verification code belongs to a different email address.' };
+      }
+      if (consumedNonces.has(nonce)) {
+        return { ok: false, message: 'This verification token has already been used. Request a new 6-digit code.' };
+      }
+
+      consumedNonces.set(nonce, exp);
+      return { ok: true, email: normalizedEmail };
+    },
+  };
+}
+
+export function createIpRateLimiter(params: { maxRequests: number; windowMs: number }) {
+  const { maxRequests, windowMs } = params;
+  const buckets = new Map<string, number[]>();
+
+  function prune(now: number): void {
+    for (const [key, list] of buckets.entries()) {
+      const fresh = list.filter((ts) => now - ts < windowMs);
+      if (fresh.length === 0) buckets.delete(key);
+      else buckets.set(key, fresh);
+    }
+    capMapSize(buckets, MAX_STORED_USERS);
+  }
+
+  return {
+    allow(ip: string, now = Date.now()): { ok: true } | { ok: false; retryAfterSeconds: number } {
+      prune(now);
+      const safeKey = (ip || 'unknown').trim().slice(0, 80);
+      const list = buckets.get(safeKey) ?? [];
+      if (list.length >= maxRequests) {
+        const oldest = list[0];
+        const retryAfterSeconds = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+        return { ok: false, retryAfterSeconds };
+      }
+      list.push(now);
+      buckets.set(safeKey, list);
+      return { ok: true };
+    },
+    rollback(ip: string): void {
+      const safeKey = (ip || 'unknown').trim().slice(0, 80);
+      const list = buckets.get(safeKey);
+      if (!list) return;
+      list.pop();
+      if (list.length === 0) buckets.delete(safeKey);
+    },
+  };
+}
+

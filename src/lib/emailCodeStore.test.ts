@@ -4,9 +4,12 @@ import {
   buildVerificationEmailContent,
   CODE_TTL_MS,
   createEmailCodeStore,
+  createIpRateLimiter,
+  createPreSignupTokenStore,
   escapeHtml,
   MAX_SENDS_PER_HOUR,
   MAX_VERIFY_ATTEMPTS,
+  PRE_SIGNUP_TOKEN_TTL_MS,
   RESEND_COOLDOWN_MS,
 } from './emailCodeStore';
 
@@ -80,3 +83,37 @@ test('buildVerificationEmailContent escapes HTML safely', () => {
   assert.equal(email.html.includes('<script>'), false);
   assert.equal(email.html.includes('123456'), true);
 });
+
+test('preSignupTokenStore binds email, rejects tamper/expiry/wrong email, and prevents replay', () => {
+  const store = createPreSignupTokenStore('test-secret-key-123456');
+  const t0 = 5_000_000;
+  const { token } = store.issue('Student@Example.com', t0);
+
+  // Wrong email rejected
+  assert.equal(store.consume(token, 'attacker@example.com', t0 + 1000).ok, false);
+
+  // Tampered signature rejected
+  assert.equal(store.consume(`${token}x`, 'student@example.com', t0 + 1000).ok, false);
+
+  // Expired token rejected
+  assert.equal(store.consume(token, 'student@example.com', t0 + PRE_SIGNUP_TOKEN_TTL_MS + 1).ok, false);
+
+  // Valid single-use consume succeeds
+  const ok = store.consume(token, 'student@example.com', t0 + 2000);
+  assert.deepEqual(ok, { ok: true, email: 'student@example.com' });
+
+  // Replay rejected
+  assert.equal(store.consume(token, 'student@example.com', t0 + 3000).ok, false);
+});
+
+test('ipRateLimiter blocks bursts and recovers after window expires', () => {
+  const limiter = createIpRateLimiter({ maxRequests: 2, windowMs: 10_000 });
+  assert.equal(limiter.allow('1.2.3.4', 1000).ok, true);
+  assert.equal(limiter.allow('1.2.3.4', 2000).ok, true);
+  const blocked = limiter.allow('1.2.3.4', 3000);
+  assert.equal(blocked.ok, false);
+  limiter.rollback('1.2.3.4');
+  assert.equal(limiter.allow('1.2.3.4', 3500).ok, true);
+  assert.equal(limiter.allow('1.2.3.4', 15_000).ok, true);
+});
+

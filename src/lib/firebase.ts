@@ -339,6 +339,100 @@ export async function signInWithEmail(email: string, password: string) {
   return signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
 }
 
+export interface PreSignupVerifyResult {
+  verified: boolean;
+  email?: string;
+  verificationToken?: string;
+  expiresAt?: number;
+  message?: string;
+}
+
+export async function sendPreSignupVerificationCode(params: {
+  email: string;
+  displayName?: string;
+}): Promise<VerificationCodeDeliveryResult> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  try {
+    const res = await fetch('/api/verification/pre-signup/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: normalizedEmail,
+        displayName: (params.displayName ?? '').trim().slice(0, 40),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<VerificationCodeDeliveryResult>;
+    return {
+      delivered: Boolean(res.ok && data.delivered),
+      configured: data.configured !== false,
+      message: typeof data.message === 'string' ? data.message : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      retryAfterSeconds: typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+    };
+  } catch {
+    return {
+      delivered: false,
+      configured: false,
+      message: 'Could not reach the verification service right now.',
+    };
+  }
+}
+
+export async function verifyPreSignupCode(params: {
+  email: string;
+  code: string;
+}): Promise<PreSignupVerifyResult> {
+  try {
+    const res = await fetch('/api/verification/pre-signup/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: params.email.trim().toLowerCase(),
+        code: params.code.trim(),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<PreSignupVerifyResult>;
+    return {
+      verified: Boolean(res.ok && data.verified && typeof data.verificationToken === 'string'),
+      email: typeof data.email === 'string' ? data.email : undefined,
+      verificationToken: typeof data.verificationToken === 'string' ? data.verificationToken : undefined,
+      expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined,
+      message: typeof data.message === 'string' ? data.message : undefined,
+    };
+  } catch {
+    return {
+      verified: false,
+      message: 'Unable to verify code right now. Please try again.',
+    };
+  }
+}
+
+async function consumePreSignupToken(params: {
+  email: string;
+  verificationToken: string;
+}): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const res = await fetch('/api/verification/pre-signup/consume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: params.email.trim().toLowerCase(),
+        verificationToken: params.verificationToken.trim(),
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+    return {
+      ok: Boolean(res.ok && data.ok),
+      message: typeof data.message === 'string' ? data.message : undefined,
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'Could not confirm your email verification token. Please try again.',
+    };
+  }
+}
+
 export async function signUpWithEmail(params: {
   displayName: string;
   email: string;
@@ -346,9 +440,26 @@ export async function signUpWithEmail(params: {
   school: string;
   country: string;
   phoneNumber: string;
+  verificationToken: string;
 }) {
   const safeName = params.displayName.trim().slice(0, 40) || 'ICTE Student';
   const normalizedEmail = params.email.trim().toLowerCase();
+  const cleanToken = params.verificationToken.trim();
+  if (!cleanToken) {
+    throw new Error('Verify your 6-digit email verification code before creating your account.');
+  }
+
+  // Strictly verify & burn the single-use server token BEFORE creating any Firebase Auth user or Firestore doc
+  const consumeRes = await consumePreSignupToken({
+    email: normalizedEmail,
+    verificationToken: cleanToken,
+  });
+  if (!consumeRes.ok) {
+    throw new Error(
+      consumeRes.message ?? 'Your 6-digit email verification code must be verified before signing up.'
+    );
+  }
+
   pendingSignUpProfile = {
     displayName: safeName,
     school: params.school.trim().slice(0, 120),
@@ -395,20 +506,19 @@ export async function signUpWithEmail(params: {
       throw new Error(formatFirestoreSaveError(ensureErr));
     }
 
+    // Account is now legitimately created after 6-digit verification; also send official Firebase verification link
     let verificationSent = false;
-    let codeDelivery: VerificationCodeDeliveryResult = {
-      delivered: false,
-      configured: false,
-    };
-    const [linkRes, codeRes] = await Promise.allSettled([
-      sendEmailVerification(cred.user),
-      sendVerificationCodeEmail(),
-    ]);
-    verificationSent = linkRes.status === 'fulfilled';
-    if (codeRes.status === 'fulfilled') {
-      codeDelivery = codeRes.value;
+    try {
+      await sendEmailVerification(cred.user);
+      verificationSent = true;
+    } catch {
+      verificationSent = false;
     }
-    return { cred, verificationSent, codeDelivery };
+    return {
+      cred,
+      verificationSent,
+      codeDelivery: { delivered: true, configured: true } as VerificationCodeDeliveryResult,
+    };
   } catch (err) {
     pendingSignUpProfile = null;
     throw err;

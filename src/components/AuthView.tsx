@@ -20,6 +20,7 @@ import {
   formatAuthError,
   reloadCurrentUser,
   resendVerificationEmail,
+  sendPreSignupVerificationCode,
   sendVerificationCodeEmail,
   signInWithEmail,
   signInWithFacebook,
@@ -28,6 +29,7 @@ import {
   signInWithMicrosoft,
   signUpWithEmail,
   verifyEmailCode,
+  verifyPreSignupCode,
   type VerificationCodeDeliveryResult,
 } from '../lib/firebase';
 import {
@@ -115,16 +117,21 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
   const [codeVerified, setCodeVerified] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
   const [verifyBusy, setVerifyBusy] = useState<'check' | 'resend' | 'code' | 'send-code' | null>(null);
-  const [signupCodeSession, setSignupCodeSession] = useState<{
+  const [preSignupState, setPreSignupState] = useState<{
     email: string;
-    sent: boolean;
-    codeDelivery: VerificationCodeDeliveryResult;
+    delivered: boolean;
+    configured: boolean;
     feedback: string | null;
+    verificationToken: string | null;
   } | null>(null);
 
   const selectedDialCode = getCountryDialCode(country) ?? '';
   const phoneExample = getCountryPhoneExample(country);
   const fullPhoneNumber = formatPhoneWithCountry(phoneLocal, country);
+  const normalizedInputEmail = email.trim().toLowerCase();
+  const isPreSignupVerifiedForEmail = Boolean(
+    preSignupState && preSignupState.email === normalizedInputEmail && preSignupState.verificationToken
+  );
 
   const handleCountryChange = (nextCountry: string) => {
     setCountry(nextCountry);
@@ -133,6 +140,22 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
 
   const handlePhoneLocalChange = (raw: string) => {
     setPhoneLocal(stripKnownDialCode(raw, selectedDialCode || null).slice(0, 24));
+  };
+
+  const handleEmailInputChange = (nextEmail: string) => {
+    setEmail(nextEmail);
+    if (preSignupState && preSignupState.email !== nextEmail.trim().toLowerCase()) {
+      setPreSignupState(null);
+      setVerificationCode('');
+      setCodeVerified(false);
+    }
+  };
+
+  const handleResetPreSignupEmail = () => {
+    setPreSignupState(null);
+    setVerificationCode('');
+    setCodeVerified(false);
+    setErrorMsg(null);
   };
 
   const validateSignupFormFields = (): string | null => {
@@ -150,67 +173,72 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
     return validatePassword(password);
   };
 
+  // Sends a 6-digit code to the user's inbox WITHOUT creating any Firebase account or signing them in.
+  // Refreshing the page during this step leaves the user completely unregistered and signed out.
   const handleSendSignupCode = async () => {
     setErrorMsg(null);
     setSuggestSignIn(false);
 
-    const normalizedEmail = email.trim().toLowerCase();
-    // If the account was already created in this Sign Up session, resend a fresh 6-digit code
-    if (signupCodeSession && signupCodeSession.email === normalizedEmail) {
-      setBusyProvider('send-code');
-      try {
-        const res = await sendVerificationCodeEmail();
-        setSignupCodeSession((prev) =>
-          prev
-            ? {
-                ...prev,
-                codeDelivery: res,
-                feedback: res.delivered
-                  ? `A new 6-digit verification code was sent to ${normalizedEmail}. Enter it above.`
-                  : (res.message ?? 'Email code delivery is not configured on the server yet.'),
-              }
-            : prev
-        );
-      } finally {
-        setBusyProvider(null);
-      }
+    const emailErr = validateEmailAddress(email);
+    if (emailErr) {
+      setErrorMsg(emailErr);
       return;
     }
 
-    const validationErr = validateSignupFormFields();
-    if (validationErr) {
-      setErrorMsg(validationErr);
-      return;
-    }
-
+    const targetEmail = email.trim().toLowerCase();
     setBusyProvider('send-code');
     try {
-      const res = await signUpWithEmail({
-        displayName,
-        email,
-        password,
-        school,
-        country,
-        phoneNumber: fullPhoneNumber,
+      const res = await sendPreSignupVerificationCode({
+        email: targetEmail,
+        displayName: displayName.trim(),
       });
-      const createdEmail = res.cred.user.email ?? normalizedEmail;
-      const feedback = res.codeDelivery.delivered
-        ? `6-digit verification code sent to ${createdEmail}. Check your inbox or spam folder and enter it above.`
-        : res.codeDelivery.configured
-          ? (res.codeDelivery.message ?? 'Could not deliver the 6-digit code right now. Try Resend Code or continue to verify via email link.')
-          : (res.codeDelivery.message ?? 'Custom 6-digit code email delivery is not configured on this server yet. A Firebase email link was sent instead.');
-      setSignupCodeSession({
-        email: createdEmail,
-        sent: res.verificationSent,
-        codeDelivery: res.codeDelivery,
-        feedback,
+      setCodeVerified(false);
+      setPreSignupState({
+        email: targetEmail,
+        delivered: res.delivered,
+        configured: res.configured,
+        verificationToken: null,
+        feedback: res.delivered
+          ? `6-digit code sent to ${targetEmail}. Enter it in the box above before clicking Sign Up — your account is not created until the code is verified.`
+          : (res.message ?? 'Could not send the verification code right now. Please try again.'),
       });
-    } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/email-already-in-use' || code === 'auth/account-exists-with-different-credential') {
-        setSuggestSignIn(true);
+      if (!res.delivered && res.message) {
+        setErrorMsg(res.message);
       }
-      setErrorMsg(formatAuthError(err));
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
+  const handleVerifyPreSignupInline = async () => {
+    setErrorMsg(null);
+    const emailErr = validateEmailAddress(email);
+    if (emailErr) {
+      setErrorMsg(emailErr);
+      return;
+    }
+    const cleanedCode = verificationCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanedCode.length !== 6) {
+      setErrorMsg('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+
+    const targetEmail = email.trim().toLowerCase();
+    setBusyProvider('verify-code');
+    try {
+      const res = await verifyPreSignupCode({ email: targetEmail, code: cleanedCode });
+      if (res.verified && res.verificationToken) {
+        setCodeVerified(true);
+        setPreSignupState({
+          email: targetEmail,
+          delivered: true,
+          configured: true,
+          verificationToken: res.verificationToken,
+          feedback: 'Email verified! Click Create Account below to finish registering.',
+        });
+      } else {
+        setErrorMsg(res.message ?? 'Incorrect verification code. Please check the 6 digits and try again.');
+      }
     } finally {
       setBusyProvider(null);
     }
@@ -222,68 +250,67 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
     setSuggestSignIn(false);
 
     if (mode === 'signup') {
-      const normalizedEmail = email.trim().toLowerCase();
-      const cleanedCode = verificationCode.replace(/\D/g, '').slice(0, 6);
-
-      // Account already created via inline "Send Code" button
-      if (signupCodeSession && signupCodeSession.email === normalizedEmail) {
-        if (cleanedCode.length === 6) {
-          setBusyProvider('email');
-          try {
-            const verifyRes = await verifyEmailCode(cleanedCode);
-            if (verifyRes.verified) {
-              setCodeVerified(true);
-              setVerifyFeedback(
-                '6-digit code confirmed for this server session. Click the Firebase email link too so your account gains official verified status for multiplayer match history and instructor/admin features.'
-              );
-              setAwaitingVerification({
-                email: signupCodeSession.email,
-                sent: signupCodeSession.sent,
-                codeDelivery: signupCodeSession.codeDelivery,
-              });
-            } else {
-              setErrorMsg(verifyRes.message ?? 'Verification code did not match. Double-check the 6 digits and try again.');
-            }
-          } finally {
-            setBusyProvider(null);
-          }
-          return;
-        }
-        setAwaitingVerification({
-          email: signupCodeSession.email,
-          sent: signupCodeSession.sent,
-          codeDelivery: signupCodeSession.codeDelivery,
-        });
-        return;
-      }
-
       const validationErr = validateSignupFormFields();
       if (validationErr) {
         setErrorMsg(validationErr);
         return;
       }
 
+      const normalizedEmail = email.trim().toLowerCase();
+      const cleanedCode = verificationCode.replace(/\D/g, '').slice(0, 6);
+      let activeToken =
+        preSignupState && preSignupState.email === normalizedEmail ? preSignupState.verificationToken : null;
+
+      // Require a verified 6-digit code BEFORE creating any account
+      if (!activeToken) {
+        if (!preSignupState || preSignupState.email !== normalizedEmail || !preSignupState.delivered) {
+          setErrorMsg('Click Send Code first and verify the 6-digit code sent to your email before creating your account.');
+          return;
+        }
+        if (cleanedCode.length !== 6) {
+          setErrorMsg('Enter the 6-digit verification code from your email before signing up.');
+          return;
+        }
+
+        setBusyProvider('email');
+        try {
+          const verifyRes = await verifyPreSignupCode({ email: normalizedEmail, code: cleanedCode });
+          if (!verifyRes.verified || !verifyRes.verificationToken) {
+            setErrorMsg(verifyRes.message ?? 'Verification code did not match. Double-check the 6 digits and try again.');
+            return;
+          }
+          activeToken = verifyRes.verificationToken;
+          setCodeVerified(true);
+          setPreSignupState({
+            email: normalizedEmail,
+            delivered: true,
+            configured: true,
+            verificationToken: activeToken,
+            feedback: 'Email verified! Creating your account...',
+          });
+        } catch (err) {
+          setErrorMsg(formatAuthError(err));
+          return;
+        } finally {
+          setBusyProvider(null);
+        }
+      }
+
       setBusyProvider('email');
       try {
         const res = await signUpWithEmail({
           displayName,
-          email,
+          email: normalizedEmail,
           password,
           school,
           country,
           phoneNumber: fullPhoneNumber,
+          verificationToken: activeToken,
         });
-        if (cleanedCode.length === 6) {
-          const verifyRes = await verifyEmailCode(cleanedCode);
-          if (verifyRes.verified) {
-            setCodeVerified(true);
-            setVerifyFeedback(
-              '6-digit code confirmed for this server session. Click the Firebase email link too so your account gains official verified status for multiplayer match history and instructor/admin features.'
-            );
-          } else {
-            setVerifyFeedback(verifyRes.message ?? 'Enter the newly sent 6-digit verification code from your email.');
-          }
-        }
+        setCodeVerified(true);
+        setVerifyFeedback(
+          'Your 6-digit email code was verified and your account is now registered! You can also click the Firebase email link in your inbox for official verified status (used for multiplayer match history and instructor/admin features).'
+        );
         setAwaitingVerification({
           email: res.cred.user.email ?? normalizedEmail,
           sent: res.verificationSent,
@@ -294,6 +321,9 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
         if (code === 'auth/email-already-in-use' || code === 'auth/account-exists-with-different-credential') {
           setSuggestSignIn(true);
         }
+        // Clear spent token if server/firebase rejected signup so user retries cleanly
+        setPreSignupState((prev) => (prev ? { ...prev, verificationToken: null } : prev));
+        setCodeVerified(false);
         setErrorMsg(formatAuthError(err));
       } finally {
         setBusyProvider(null);
@@ -737,17 +767,28 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
             )}
 
             <div className="space-y-1">
-              <label htmlFor="auth-email" className="text-xs font-medium text-slate-400">
-                Email Address
-              </label>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <label htmlFor="auth-email" className="font-medium text-slate-400">
+                  Email Address
+                </label>
+                {mode === 'signup' && isPreSignupVerifiedForEmail && (
+                  <button
+                    type="button"
+                    onClick={handleResetPreSignupEmail}
+                    className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  >
+                    Change email
+                  </button>
+                )}
+              </div>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="auth-email"
                   type="email"
                   value={email}
-                  disabled={mode === 'signup' && Boolean(signupCodeSession)}
-                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={mode === 'signup' && isPreSignupVerifiedForEmail}
+                  onChange={(e) => handleEmailInputChange(e.target.value)}
                   placeholder="student@university.edu"
                   autoComplete="email"
                   className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 disabled:opacity-60 pl-9 pr-3.5 py-2.5 text-sm text-slate-100"
@@ -765,7 +806,6 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
                   id="auth-password"
                   type="password"
                   value={password}
-                  disabled={mode === 'signup' && Boolean(signupCodeSession)}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
@@ -778,11 +818,16 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <label htmlFor="auth-signup-code" className="font-medium text-slate-400">
-                    Verification Code <span className="text-slate-500 font-normal">(6-digit email code)</span>
+                    Verification Code <span className="text-slate-500 font-normal">(required before sign up)</span>
                   </label>
-                  {signupCodeSession?.codeDelivery.delivered && (
-                    <span className="text-[11px] font-medium text-emerald-400">Sent</span>
-                  )}
+                  {isPreSignupVerifiedForEmail ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Verified
+                    </span>
+                  ) : preSignupState?.delivered ? (
+                    <span className="text-[11px] font-medium text-cyan-400">Code sent</span>
+                  ) : null}
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
@@ -794,36 +839,53 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       maxLength={6}
+                      disabled={isPreSignupVerifiedForEmail}
                       value={verificationCode}
                       onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="123456"
-                      className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 pl-9 pr-3.5 py-2.5 font-mono text-sm tracking-[0.25em] text-slate-100"
+                      className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 disabled:opacity-60 pl-9 pr-3.5 py-2.5 font-mono text-sm tracking-[0.25em] text-slate-100"
                     />
                   </div>
-                  <button
-                    type="button"
-                    disabled={busyProvider !== null}
-                    onClick={handleSendSignupCode}
-                    className="px-4 py-2.5 rounded-lg bg-[#171C24] border border-[#2C3644] hover:border-cyan-500/60 text-xs font-semibold text-cyan-300 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
-                  >
-                    {busyProvider === 'send-code'
-                      ? 'Sending...'
-                      : signupCodeSession
-                        ? 'Resend Code'
-                        : 'Send Code'}
-                  </button>
+                  {!isPreSignupVerifiedForEmail && preSignupState?.delivered && verificationCode.length === 6 && (
+                    <button
+                      type="button"
+                      disabled={busyProvider !== null}
+                      onClick={handleVerifyPreSignupInline}
+                      className="px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-xs font-bold text-slate-950 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      {busyProvider === 'verify-code' ? 'Checking...' : 'Verify Code'}
+                    </button>
+                  )}
+                  {!isPreSignupVerifiedForEmail && (
+                    <button
+                      type="button"
+                      disabled={busyProvider !== null}
+                      onClick={handleSendSignupCode}
+                      className="px-4 py-2.5 rounded-lg bg-[#171C24] border border-[#2C3644] hover:border-cyan-500/60 text-xs font-semibold text-cyan-300 disabled:opacity-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      {busyProvider === 'send-code'
+                        ? 'Sending...'
+                        : preSignupState?.delivered
+                          ? 'Resend Code'
+                          : 'Send Code'}
+                    </button>
+                  )}
                 </div>
-                {signupCodeSession?.feedback ? (
+                {preSignupState?.feedback ? (
                   <p
                     className={`text-[11px] leading-relaxed ${
-                      signupCodeSession.codeDelivery.delivered ? 'text-emerald-300/90' : 'text-amber-300/90'
+                      isPreSignupVerifiedForEmail
+                        ? 'text-emerald-300/90'
+                        : preSignupState.delivered
+                          ? 'text-cyan-300/90'
+                          : 'text-amber-300/90'
                     }`}
                   >
-                    {signupCodeSession.feedback}
+                    {preSignupState.feedback}
                   </p>
                 ) : (
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Click <span className="text-slate-300 font-medium">Send Code</span> to receive your 6-digit code by email (and a Firebase verification link), then enter it here.
+                    Click <span className="text-slate-300 font-medium">Send Code</span>, enter the 6-digit code sent to your email, and verify it first. No account is created until your code is confirmed.
                   </p>
                 )}
               </div>
@@ -853,21 +915,21 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
 
             <button
               type="submit"
-              disabled={busyProvider !== null}
-              className="w-full py-2.5 rounded-lg bg-cyan-500 text-slate-950 font-semibold text-sm hover:bg-cyan-400 disabled:opacity-50 transition-colors cursor-pointer"
+              disabled={busyProvider !== null || (mode === 'signup' && !isPreSignupVerifiedForEmail && verificationCode.length !== 6)}
+              className="w-full py-2.5 rounded-lg bg-cyan-500 text-slate-950 font-semibold text-sm hover:bg-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               {busyProvider === 'email'
                 ? mode === 'signup'
-                  ? signupCodeSession
-                    ? 'Verifying code...'
-                    : 'Creating account...'
+                  ? isPreSignupVerifiedForEmail
+                    ? 'Creating account...'
+                    : 'Verifying code & creating account...'
                   : 'Signing in...'
                 : mode === 'signup'
-                  ? signupCodeSession
-                    ? verificationCode.length === 6
-                      ? 'Verify Code & Finish Sign Up'
-                      : 'Continue to Verification'
-                    : 'Sign Up'
+                  ? isPreSignupVerifiedForEmail
+                    ? 'Create Account'
+                    : verificationCode.length === 6
+                      ? 'Verify Code & Create Account'
+                      : 'Verify 6-Digit Code to Sign Up'
                   : 'Sign In'}
             </button>
           </form>
