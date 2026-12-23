@@ -1,0 +1,397 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidEmailHash(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function hasAuthEmail() {
+      return isSignedIn() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3;
+    }
+
+    function myEmailHash() {
+      return hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower();
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'ralphalen6@gmail.com';
+    }
+
+    function hasRole(roleName) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || hasRole('admin');
+    }
+
+    function isInstructorOrAdmin() {
+      return isAdmin() || hasRole('instructor');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isSafeImageField(val) {
+      return val is string &&
+        (val == '' ||
+          (val.size() <= 95000 &&
+            (val.matches('^https://[^\\s]+$') ||
+              val.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$') ||
+              (val.matches('^/src/assets/images/[a-zA-Z0-9_\\-\\.]+$') && !val.matches('.*\\.\\..*')))));
+    }
+
+    function isValidStatBucket(s) {
+      return s.size() == 3 && s.correct >= 0 && s.correct <= s.answered && s.xp >= 0 && s.xp <= 10000000;
+    }
+
+    function isValidTopicStats(ts) {
+      return ts.size() == 4 &&
+        isValidStatBucket(ts.programming) &&
+        isValidStatBucket(ts.cybersecurity) &&
+        isValidStatBucket(ts.database) &&
+        isValidStatBucket(ts.it);
+    }
+
+    function isValidLevelStats(ls) {
+      return ls.size() == 3 &&
+        isValidStatBucket(ls.beginner) &&
+        isValidStatBucket(ls.intermediate) &&
+        isValidStatBucket(ls.advanced);
+    }
+
+    // Entity validators (no resource/diff calls inside!)
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'avatarColor',
+          'totalXp', 'level', 'streakDays', 'longestStreak', 'lastActiveDate',
+          'questionsAnswered', 'correctAnswers', 'multiplayerWins', 'multiplayerPlayed',
+          'labsCompleted', 'topicStats', 'levelStats', 'activityDates', 'unlockedBadges',
+          'masteredItemIds', 'badgeEarnedAt', 'school', 'country', 'phoneNumber',
+          'altTabViolations', 'restrictedUntil',
+          'bio', 'photoUrl', 'coverPhotoUrl', 'termsAcceptedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.role in ['student', 'instructor', 'admin'] &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 40 &&
+        data.avatarColor is string && data.avatarColor.matches('^#[0-9a-fA-F]{6}$') &&
+        data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 10000000 &&
+        data.level is int && data.level >= 1 && data.level <= 500 &&
+        data.streakDays >= 0 && data.streakDays <= 3650 &&
+        data.longestStreak >= 0 && data.longestStreak <= 3650 &&
+        data.lastActiveDate is string && data.lastActiveDate.size() <= 10 &&
+        data.questionsAnswered is int && data.questionsAnswered <= 200000 &&
+        data.correctAnswers is int && data.correctAnswers >= 0 && data.correctAnswers <= data.questionsAnswered &&
+        data.multiplayerWins is int && data.multiplayerWins >= 0 && data.multiplayerWins <= 100000 &&
+        data.multiplayerPlayed >= 0 && data.multiplayerPlayed <= 200000 &&
+        data.labsCompleted >= 0 && data.labsCompleted <= 10000 &&
+        isValidTopicStats(data.topicStats) &&
+        (!('levelStats' in data) || isValidLevelStats(data.levelStats)) &&
+        data.activityDates is list && data.activityDates.size() <= 30 &&
+        data.unlockedBadges is list && data.unlockedBadges.size() <= 20 &&
+        (!('masteredItemIds' in data) || (data.masteredItemIds is list && data.masteredItemIds.size() <= 250)) &&
+        (!('badgeEarnedAt' in data) || (data.badgeEarnedAt is map && data.badgeEarnedAt.size() <= 20)) &&
+        (!('school' in data) || (data.school is string && data.school.size() <= 120)) &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32)) &&
+        (!('altTabViolations' in data) || (data.altTabViolations >= 0 && data.altTabViolations <= 1000)) &&
+        (!('restrictedUntil' in data) || (data.restrictedUntil >= 0 && data.restrictedUntil <= 9999999999999)) &&
+        (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+        (!('photoUrl' in data) || isSafeImageField(data.photoUrl)) &&
+        (!('coverPhotoUrl' in data) || isSafeImageField(data.coverPhotoUrl)) &&
+        (!('termsAcceptedAt' in data) || (data.termsAcceptedAt is string && data.termsAcceptedAt.size() <= 40));
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'avatarColor',
+          'totalXp', 'level', 'streakDays', 'multiplayerWins',
+          'accuracy', 'unlockedBadgeCount', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'avatarColor',
+          'totalXp', 'level', 'streakDays', 'multiplayerWins',
+          'accuracy', 'unlockedBadgeCount', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 40 &&
+        data.role in ['student', 'instructor', 'admin'] &&
+        isValidHexColor(data.avatarColor) &&
+        data.totalXp is number && data.totalXp >= 0 && data.totalXp <= 10000000 &&
+        data.level is number && data.level >= 1 && data.level <= 500 &&
+        data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 3650 &&
+        data.multiplayerWins is number && data.multiplayerWins >= 0 && data.multiplayerWins <= 100000 &&
+        data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100 &&
+        data.unlockedBadgeCount is number && data.unlockedBadgeCount >= 0 && data.unlockedBadgeCount <= 20 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll([
+          'id', 'topic', 'difficulty', 'prompt', 'codeSnippet',
+          'options', 'correctIndex', 'explanation', 'authorId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'topic', 'difficulty', 'prompt', 'codeSnippet',
+          'options', 'correctIndex', 'explanation', 'authorId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.topic in ['programming', 'cybersecurity', 'database', 'it'] &&
+        data.difficulty in ['beginner', 'intermediate', 'advanced'] &&
+        data.prompt is string && data.prompt.size() >= 10 && data.prompt.size() <= 500 &&
+        data.codeSnippet is string && data.codeSnippet.size() <= 1200 &&
+        data.options is list && data.options.size() == 4 &&
+        data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 200 &&
+        data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 200 &&
+        data.options[2] is string && data.options[2].size() >= 1 && data.options[2].size() <= 200 &&
+        data.options[3] is string && data.options[3].size() >= 1 && data.options[3].size() <= 200 &&
+        data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.explanation is string && data.explanation.size() >= 5 && data.explanation.size() <= 600 &&
+        isValidId(data.authorId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMatch(data) {
+      return data.keys().hasAll([
+          'id', 'mode', 'roomCode', 'winnerUid',
+          'player1Uid', 'player1Name', 'player1Score',
+          'player2Uid', 'player2Name', 'player2Score',
+          'roundsPlayed', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'mode', 'roomCode', 'winnerUid',
+          'player1Uid', 'player1Name', 'player1Score',
+          'player2Uid', 'player2Name', 'player2Score',
+          'roundsPlayed', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.mode in ['cybersecurity', 'programming', 'database', 'mixed'] &&
+        data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 8 && data.roomCode.matches('^[A-Z0-9]+$') &&
+        (data.winnerUid == 'tie' || data.winnerUid == data.player1Uid || data.winnerUid == data.player2Uid) &&
+        isValidId(data.player1Uid) &&
+        data.player1Name is string && data.player1Name.size() >= 1 && data.player1Name.size() <= 40 &&
+        data.player1Score is number && data.player1Score >= 0 && data.player1Score <= 100000 &&
+        isValidId(data.player2Uid) &&
+        data.player2Name is string && data.player2Name.size() >= 1 && data.player2Name.size() <= 40 &&
+        data.player2Score is number && data.player2Score >= 0 && data.player2Score <= 100000 &&
+        data.roundsPlayed is number && data.roundsPlayed >= 1 && data.roundsPlayed <= 20 &&
+        data.createdAt is timestamp;
+    }
+
+    function ownsEmailClaimAfter(hash) {
+      return getAfter(/databases/$(database)/documents/emailClaims/$(hash)).data.uid == request.auth.uid;
+    }
+
+    // /users/{userId}: PII isolated to owner or admin
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if request.auth != null &&
+        userId is string && userId.size() >= 1 && userId.size() <= 128 && userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        request.auth.uid == userId &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
+        (request.resource.data.role == 'student' ||
+          (request.resource.data.role == 'admin' && isBootstrappedAdmin())) &&
+        ((('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() >= 3) &&
+            request.resource.data.email.lower() == request.auth.token.email.lower() &&
+            getAfter(/databases/$(database)/documents/emailClaims/$(hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower())).data.uid == request.auth.uid) ||
+          (!('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.size() >= 3) &&
+            request.resource.data.email == (request.auth.uid + '@unknown.local'))) &&
+        isValidUserProfile(request.resource.data);
+
+      allow update: if request.auth != null &&
+        isValidUserUpdate(userId, request.resource.data, resource.data);
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    function isValidUserUpdate(userId, n, o) {
+      return (
+          // Owner progress & profile customization action (immutable fields locked; counters monotonic with per-write delta caps)
+          (request.auth.uid == userId &&
+            n.role == o.role &&
+            n.totalXp >= o.totalXp && n.totalXp <= o.totalXp + 2000 &&
+            n.questionsAnswered >= o.questionsAnswered && n.questionsAnswered <= o.questionsAnswered + 30 &&
+            n.correctAnswers >= o.correctAnswers &&
+            n.multiplayerWins >= o.multiplayerWins && n.multiplayerWins <= o.multiplayerWins + 5 &&
+            n.labsCompleted >= o.labsCompleted && n.labsCompleted <= o.labsCompleted + 10 &&
+            (!('altTabViolations' in o) || n.altTabViolations >= o.altTabViolations) &&
+            (!('restrictedUntil' in o) || n.restrictedUntil >= o.restrictedUntil)) ||
+          // Admin role management action (strictly email-verified admin)
+          (isAdmin() && n.diff(o).affectedKeys().hasOnly(['role', 'updatedAt']))
+        ) &&
+        n.uid == o.uid &&
+        n.email == o.email &&
+        n.createdAt == o.createdAt &&
+        n.updatedAt == request.time &&
+        isValidUserProfile(n);
+    }
+
+    // /emailClaims/{emailHash}: Atomic email-uniqueness lock (zero PII, no listing)
+    match /emailClaims/{emailHash} {
+      allow get: if hasAuthEmail() &&
+        isValidEmailHash(emailHash) &&
+        emailHash == myEmailHash() &&
+        (resource == null || resource.data.uid == request.auth.uid);
+      allow list: if false;
+
+      allow create: if hasAuthEmail() &&
+        isValidEmailHash(emailHash) &&
+        emailHash == myEmailHash() &&
+        !exists(/databases/$(database)/documents/emailClaims/$(emailHash)) &&
+        incoming().keys().hasAll(['uid', 'createdAt']) &&
+        incoming().keys().hasOnly(['uid', 'createdAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isAdmin() || (
+        isValidEmailHash(emailHash) &&
+        isOwner(existing().uid) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      );
+    }
+
+    // /leaderboard/{userId}: Public non-PII ranking projection
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.totalXp >= 0;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (incoming().role == 'student' || (incoming().role == 'admin' && isBootstrappedAdmin())) &&
+        incoming().totalXp == getAfter(/databases/$(database)/documents/users/$(userId)).data.totalXp &&
+        incoming().level == getAfter(/databases/$(database)/documents/users/$(userId)).data.level &&
+        incoming().streakDays == getAfter(/databases/$(database)/documents/users/$(userId)).data.streakDays &&
+        incoming().multiplayerWins == getAfter(/databases/$(database)/documents/users/$(userId)).data.multiplayerWins &&
+        incoming().displayName == getAfter(/databases/$(database)/documents/users/$(userId)).data.displayName &&
+        incoming().unlockedBadgeCount == getAfter(/databases/$(database)/documents/users/$(userId)).data.unlockedBadges.size();
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'updatedAt'])) ||
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'role', 'avatarColor', 'totalXp', 'level',
+              'streakDays', 'multiplayerWins', 'accuracy', 'unlockedBadgeCount', 'updatedAt'
+            ]) &&
+            incoming().role == getAfter(/databases/$(database)/documents/users/$(userId)).data.role &&
+            incoming().totalXp == getAfter(/databases/$(database)/documents/users/$(userId)).data.totalXp &&
+            incoming().level == getAfter(/databases/$(database)/documents/users/$(userId)).data.level &&
+            incoming().streakDays == getAfter(/databases/$(database)/documents/users/$(userId)).data.streakDays &&
+            incoming().multiplayerWins == getAfter(/databases/$(database)/documents/users/$(userId)).data.multiplayerWins &&
+            incoming().displayName == getAfter(/databases/$(database)/documents/users/$(userId)).data.displayName &&
+            incoming().unlockedBadgeCount == getAfter(/databases/$(database)/documents/users/$(userId)).data.unlockedBadges.size())
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // /questions/{questionId}: Shared question bank with Instructor/Admin RBAC
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if resource.data.topic in ['programming', 'cybersecurity', 'database', 'it'];
+
+      allow create: if isInstructorOrAdmin() &&
+        isValidId(questionId) &&
+        isValidQuestion(incoming()) &&
+        incoming().id == questionId &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isInstructorOrAdmin() &&
+        isValidId(questionId) &&
+        isValidQuestion(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'topic', 'difficulty', 'prompt', 'codeSnippet',
+          'options', 'correctIndex', 'explanation', 'updatedAt'
+        ]);
+
+      allow delete: if isInstructorOrAdmin() && isValidId(questionId);
+    }
+
+    // /matches/{matchId}: Immutable multiplayer match records
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && (
+        isAdmin() ||
+        (isSignedIn() && (existing().player1Uid == request.auth.uid || existing().player2Uid == request.auth.uid))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.player1Uid == request.auth.uid ||
+        resource.data.player2Uid == request.auth.uid
+      );
+
+      allow create: if isVerified() &&
+        isValidId(matchId) &&
+        isValidMatch(incoming()) &&
+        incoming().id == matchId &&
+        incoming().createdAt == request.time &&
+        (incoming().player1Uid == request.auth.uid || incoming().player2Uid == request.auth.uid);
+
+      allow update: if isAdmin() &&
+        isValidId(matchId) &&
+        isValidMatch(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['winnerUid', 'player1Score', 'player2Score']);
+
+      allow delete: if isAdmin() && isValidId(matchId);
+    }
+  }
+}

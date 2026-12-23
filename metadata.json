@@ -1,0 +1,6 @@
+{
+  "name": "SyntaxGrid",
+  "description": "Interactive cyberpunk ICTE quiz game with coding, SQL, and cybersecurity simulations, real-time multiplayer battles, RBAC, badges, daily streaks, and live leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

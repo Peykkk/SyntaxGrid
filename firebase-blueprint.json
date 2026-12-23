@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing role assignment, learning progress, daily streaks, and PII email isolated to the owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "avatarColor": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "totalXp": { "type": "number" },
+        "level": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "longestStreak": { "type": "number" },
+        "lastActiveDate": { "type": "string", "maxLength": 10 },
+        "questionsAnswered": { "type": "number" },
+        "correctAnswers": { "type": "number" },
+        "multiplayerWins": { "type": "number" },
+        "multiplayerPlayed": { "type": "number" },
+        "labsCompleted": { "type": "number" },
+        "topicStats": { "type": "object" },
+        "levelStats": { "type": "object" },
+        "activityDates": { "type": "array" },
+        "unlockedBadges": { "type": "array" },
+        "masteredItemIds": { "type": "array" },
+        "badgeEarnedAt": { "type": "object" },
+        "school": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "phoneNumber": { "type": "string", "maxLength": 32 },
+        "altTabViolations": { "type": "number" },
+        "restrictedUntil": { "type": "number" },
+        "bio": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 95000 },
+        "coverPhotoUrl": { "type": "string", "maxLength": 95000 },
+        "termsAcceptedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "avatarColor",
+        "totalXp",
+        "level",
+        "streakDays",
+        "longestStreak",
+        "lastActiveDate",
+        "questionsAnswered",
+        "correctAnswers",
+        "multiplayerWins",
+        "multiplayerPlayed",
+        "labsCompleted",
+        "topicStats",
+        "activityDates",
+        "unlockedBadges",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII ranking projection synchronized with a user's progress for real-time leaderboards.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["student", "instructor", "admin"] },
+        "avatarColor": { "type": "string", "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "totalXp": { "type": "number" },
+        "level": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "multiplayerWins": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "unlockedBadgeCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "avatarColor",
+        "totalXp",
+        "level",
+        "streakDays",
+        "multiplayerWins",
+        "accuracy",
+        "unlockedBadgeCount",
+        "updatedAt"
+      ]
+    },
+    "QuizQuestion": {
+      "title": "QuizQuestion",
+      "description": "Instructor or admin authored quiz question stored in the shared ICTE question bank.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topic": { "type": "string", "enum": ["programming", "cybersecurity", "database", "it"] },
+        "difficulty": { "type": "string", "enum": ["beginner", "intermediate", "advanced"] },
+        "prompt": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "codeSnippet": { "type": "string", "maxLength": 1200 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "minLength": 5, "maxLength": 600 },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "topic",
+        "difficulty",
+        "prompt",
+        "codeSnippet",
+        "options",
+        "correctIndex",
+        "explanation",
+        "authorId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MultiplayerMatch": {
+      "title": "MultiplayerMatch",
+      "description": "Immutable completed head-to-head multiplayer battle record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["cybersecurity", "programming", "database", "mixed"] },
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 8, "pattern": "^[A-Z0-9]+$" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "player1Uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "player1Name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "player1Score": { "type": "number" },
+        "player2Uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "player2Name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "player2Score": { "type": "number" },
+        "roundsPlayed": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "mode",
+        "roomCode",
+        "winnerUid",
+        "player1Uid",
+        "player1Name",
+        "player1Score",
+        "player2Uid",
+        "player2Name",
+        "player2Score",
+        "roundsPlayed",
+        "createdAt"
+      ]
+    },
+    "EmailClaim": {
+      "title": "EmailClaim",
+      "description": "Atomic hashed email reservation ensuring no two accounts can be registered with the same email address without exposing plaintext PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles storing email (PII), role, streaks, badges, and topic statistics. Readable/writable only by owner or admin."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII leaderboard entries synced atomically when a user updates their progress."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuizQuestion" },
+      "description": "Custom ICTE quiz questions authored and managed by instructors and admins."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MultiplayerMatch" },
+      "description": "Completed multiplayer battle records readable by participants or admins and immutable after creation."
+    },
+    "/emailClaims/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailClaim" },
+      "description": "Atomic SHA-256 email uniqueness reservation preventing duplicate accounts across providers without storing plaintext emails."
+    }
+  }
+}
