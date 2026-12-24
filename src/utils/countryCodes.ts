@@ -159,3 +159,15 @@ export function validatePhoneForCountry(
   }
   return null;
 }
+
+/**
+ * Normalizes a phone number into canonical digits-only E.164 key for uniqueness hashing.
+ */
+export function normalizePhoneKey(phone: string, countryName?: string): string {
+  const cleaned = phone.trim();
+  if (!cleaned) return '';
+  const formatted = countryName ? formatPhoneWithCountry(cleaned, countryName) : cleaned;
+  const digits = formatted.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return '';
+  return digits;
+}

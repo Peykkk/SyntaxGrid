@@ -165,6 +165,16 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "createdAt"]
+    },
+    "PhoneClaim": {
+      "title": "PhoneClaim",
+      "description": "Atomic hashed phone number reservation ensuring no two accounts can share the same phone number without exposing plaintext phone PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
     }
   },
   "firestore": {
@@ -187,6 +197,10 @@
     "/emailClaims/{emailHash}": {
       "schema": { "$ref": "#/entities/EmailClaim" },
       "description": "Atomic SHA-256 email uniqueness reservation preventing duplicate accounts across providers without storing plaintext emails."
+    },
+    "/phoneClaims/{phoneHash}": {
+      "schema": { "$ref": "#/entities/PhoneClaim" },
+      "description": "Atomic SHA-256 phone number uniqueness reservation preventing duplicate phone numbers across accounts without exposing plaintext numbers."
     }
   }
 }

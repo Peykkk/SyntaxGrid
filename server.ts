@@ -146,6 +146,73 @@ async function verifyFirebaseBearerToken(req: express.Request): Promise<Verified
   return verifyFirebaseIdToken(authHeader.slice(7));
 }
 
+class EmailDeliveryError extends Error {
+  public readonly userMessage: string;
+  public readonly errorCode: string;
+  public readonly provider: 'smtp' | 'resend';
+  public readonly details: { code?: string; responseCode?: number; command?: string; status?: number };
+
+  constructor(params: {
+    provider: 'smtp' | 'resend';
+    errorCode: string;
+    userMessage: string;
+    details?: { code?: string; responseCode?: number; command?: string; status?: number };
+  }) {
+    super(params.errorCode);
+    this.provider = params.provider;
+    this.errorCode = params.errorCode;
+    this.userMessage = params.userMessage;
+    this.details = params.details ?? {};
+  }
+}
+
+function classifySmtpError(err: unknown): EmailDeliveryError {
+  const e = (err ?? {}) as { code?: unknown; responseCode?: unknown; command?: unknown };
+  const code = typeof e.code === 'string' ? e.code : undefined;
+  const responseCode = typeof e.responseCode === 'number' ? e.responseCode : undefined;
+  const command = typeof e.command === 'string' ? e.command : undefined;
+  const details = { code, responseCode, command };
+
+  if (code === 'EAUTH' || responseCode === 535 || responseCode === 534 || responseCode === 530) {
+    return new EmailDeliveryError({
+      provider: 'smtp',
+      errorCode: 'EMAIL_AUTH_FAILED',
+      userMessage: 'Email server login failed. Please check the mail server credentials and App Password.',
+      details,
+    });
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ESOCKET' ||
+    code === 'ECONNECTION' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'EENVELOPE'
+  ) {
+    return new EmailDeliveryError({
+      provider: 'smtp',
+      errorCode: 'EMAIL_CONNECT_FAILED',
+      userMessage: 'Could not connect to the email server right now. Check mail host/port settings and try again.',
+      details,
+    });
+  }
+  if (responseCode === 421 || responseCode === 450 || responseCode === 451 || responseCode === 454 || responseCode === 550) {
+    return new EmailDeliveryError({
+      provider: 'smtp',
+      errorCode: 'EMAIL_RATE_OR_POLICY',
+      userMessage: 'The email server temporarily rejected the message. Please try again in a few minutes.',
+      details,
+    });
+  }
+  return new EmailDeliveryError({
+    provider: 'smtp',
+    errorCode: 'EMAIL_SEND_FAILED',
+    userMessage: 'Could not send the verification code email right now. Please try again shortly.',
+    details,
+  });
+}
+
 async function deliverVerificationCodeEmail(params: {
   to: string;
   code: string;
@@ -164,50 +231,89 @@ async function deliverVerificationCodeEmail(params: {
   if (provider === 'smtp') {
     const host = process.env.SMTP_HOST!.trim();
     const port = Number(process.env.SMTP_PORT) || 587;
-    const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+    const isGmail = /(^|\.)(gmail|googlemail)\.com$/i.test(host);
+    const secure = port === 465 || (process.env.SMTP_SECURE?.trim().toLowerCase() === 'true' && port !== 587);
     const user = process.env.SMTP_USER!.trim();
-    const pass = process.env.SMTP_PASS!;
+    const rawPass = process.env.SMTP_PASS!.trim();
+    const pass = isGmail ? rawPass.replace(/\s+/g, '') : rawPass;
     const from = process.env.EMAIL_FROM?.trim() || user;
 
     const transporter = nodemailer.createTransport({
       host,
       port,
       secure,
+      requireTLS: !secure && port === 587,
       auth: { user, pass },
       connectionTimeout: 8000,
       greetingTimeout: 8000,
       socketTimeout: 10000,
     });
 
-    await transporter.sendMail({
-      from,
-      to: params.to,
-      subject: content.subject,
-      text: content.text,
-      html: content.html,
-    });
-    return { delivered: true, provider: 'smtp' };
+    try {
+      await transporter.sendMail({
+        from,
+        to: params.to,
+        subject: content.subject,
+        text: content.text,
+        html: content.html,
+      });
+      return { delivered: true, provider: 'smtp' };
+    } catch (err) {
+      throw classifySmtpError(err);
+    }
   }
 
   const from = process.env.EMAIL_FROM?.trim() || 'SyntaxGrid <onboarding@resend.dev>';
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from,
-      to: [params.to],
-      subject: content.subject,
-      text: content.text,
-      html: content.html,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
+  let res: Response;
+  try {
+    res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [params.to],
+        subject: content.subject,
+        text: content.text,
+        html: content.html,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined;
+    throw new EmailDeliveryError({
+      provider: 'resend',
+      errorCode: 'EMAIL_CONNECT_FAILED',
+      userMessage: 'Could not reach the email delivery provider right now. Please try again shortly.',
+      details: { code },
+    });
+  }
 
   if (!res.ok) {
-    throw new Error(`Email provider rejected delivery (${res.status}).`);
+    if (res.status === 401) {
+      throw new EmailDeliveryError({
+        provider: 'resend',
+        errorCode: 'EMAIL_AUTH_FAILED',
+        userMessage: 'Email provider authentication failed. Check the API key configuration.',
+        details: { status: res.status },
+      });
+    }
+    if (res.status === 403) {
+      throw new EmailDeliveryError({
+        provider: 'resend',
+        errorCode: 'EMAIL_SENDER_BLOCKED',
+        userMessage: 'The email provider blocked sending to this address. Verify the sending domain before emailing external users.',
+        details: { status: res.status },
+      });
+    }
+    throw new EmailDeliveryError({
+      provider: 'resend',
+      errorCode: 'EMAIL_SEND_FAILED',
+      userMessage: 'Could not send the verification code email right now. Please try again shortly.',
+      details: { status: res.status },
+    });
   }
   return { delivered: true, provider: 'resend' };
 }
@@ -742,9 +848,23 @@ async function startServer(): Promise<void> {
         email,
         expiresAt: issued.expiresAt,
       });
-    } catch {
+    } catch (err) {
       emailCodeStore.rollbackIssue(storeKey);
       preSignupSendIpLimiter.rollback(ip);
+      if (err instanceof EmailDeliveryError) {
+        console.error('[email-delivery] pre-signup send failed:', {
+          provider: err.provider,
+          errorCode: err.errorCode,
+          ...err.details,
+        });
+        res.status(502).json({
+          delivered: false,
+          configured: true,
+          message: err.userMessage,
+        });
+        return;
+      }
+      console.error('[email-delivery] pre-signup send failed: unexpected error');
       res.status(502).json({
         delivered: false,
         configured: true,
@@ -857,8 +977,22 @@ async function startServer(): Promise<void> {
         email: user.email,
         expiresAt: issued.expiresAt,
       });
-    } catch {
+    } catch (err) {
       emailCodeStore.rollbackIssue(user.uid);
+      if (err instanceof EmailDeliveryError) {
+        console.error('[email-delivery] send failed:', {
+          provider: err.provider,
+          errorCode: err.errorCode,
+          ...err.details,
+        });
+        res.status(502).json({
+          delivered: false,
+          configured: true,
+          message: `${err.userMessage} You can also use the Firebase verification link.`,
+        });
+        return;
+      }
+      console.error('[email-delivery] send failed: unexpected error');
       res.status(502).json({
         delivered: false,
         configured: true,

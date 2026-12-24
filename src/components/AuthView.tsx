@@ -4,8 +4,9 @@ import {
   Code2,
   Cpu,
   Database,
+  Eye,
+  EyeOff,
   Globe,
-  GraduationCap,
   Lock,
   Mail,
   MailCheck,
@@ -18,6 +19,7 @@ import {
 import { useState } from 'react';
 import {
   formatAuthError,
+  linkAccountProvider,
   reloadCurrentUser,
   resendVerificationEmail,
   sendPreSignupVerificationCode,
@@ -30,8 +32,10 @@ import {
   signUpWithEmail,
   verifyEmailCode,
   verifyPreSignupCode,
+  type LinkedProviderId,
   type VerificationCodeDeliveryResult,
 } from '../lib/firebase';
+import { isGmailAddress } from '../utils/authProviders';
 import {
   COUNTRY_DIAL_CODES,
   formatPhoneWithCountry,
@@ -46,11 +50,15 @@ import {
   validatePassword,
   validateSchool,
 } from '../utils/profileMedia';
+import { validateSignupPasswordFormat } from '../utils/passwordStrength';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+import { SchoolCombobox } from './SchoolCombobox';
 
 interface AuthViewProps {
   initialMode?: 'signin' | 'signup';
   gateNotice?: string | null;
-  onSuccess: () => void;
+  onSuccess: (linkedProviderId?: LinkedProviderId) => void;
+  onProvidersChanged?: () => void;
   onBack: () => void;
 }
 
@@ -95,7 +103,13 @@ export function MicrosoftMark() {
   );
 }
 
-export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack }: AuthViewProps) {
+export function AuthView({
+  initialMode = 'signin',
+  gateNotice,
+  onSuccess,
+  onProvidersChanged,
+  onBack,
+}: AuthViewProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [school, setSchool] = useState('');
@@ -103,6 +117,8 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
   const [phoneLocal, setPhoneLocal] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [autoLinkGoogle, setAutoLinkGoogle] = useState(true);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [suggestSignIn, setSuggestSignIn] = useState(false);
@@ -113,10 +129,14 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
     sent: boolean;
     codeDelivery: VerificationCodeDeliveryResult;
   } | null>(null);
+  const [googleLinkStatus, setGoogleLinkStatus] = useState<{
+    state: 'linked' | 'error';
+    message: string;
+  } | null>(null);
   const [verificationCode, setVerificationCode] = useState('');
   const [codeVerified, setCodeVerified] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
-  const [verifyBusy, setVerifyBusy] = useState<'check' | 'resend' | 'code' | 'send-code' | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState<'check' | 'resend' | 'code' | 'send-code' | 'link-google' | null>(null);
   const [preSignupState, setPreSignupState] = useState<{
     email: string;
     delivered: boolean;
@@ -129,6 +149,7 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
   const phoneExample = getCountryPhoneExample(country);
   const fullPhoneNumber = formatPhoneWithCountry(phoneLocal, country);
   const normalizedInputEmail = email.trim().toLowerCase();
+  const isGmailSignup = mode === 'signup' && isGmailAddress(normalizedInputEmail);
   const isPreSignupVerifiedForEmail = Boolean(
     preSignupState && preSignupState.email === normalizedInputEmail && preSignupState.verificationToken
   );
@@ -170,7 +191,7 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
     if (phoneErr) return phoneErr;
     const emailErr = validateEmailAddress(email);
     if (emailErr) return emailErr;
-    return validatePassword(password);
+    return validateSignupPasswordFormat(password);
   };
 
   // Sends a 6-digit code to the user's inbox WITHOUT creating any Firebase account or signing them in.
@@ -193,17 +214,17 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
         displayName: displayName.trim(),
       });
       setCodeVerified(false);
-      setPreSignupState({
-        email: targetEmail,
-        delivered: res.delivered,
-        configured: res.configured,
-        verificationToken: null,
-        feedback: res.delivered
-          ? `6-digit code sent to ${targetEmail}. Enter it in the box above before clicking Sign Up — your account is not created until the code is verified.`
-          : (res.message ?? 'Could not send the verification code right now. Please try again.'),
-      });
-      if (!res.delivered && res.message) {
-        setErrorMsg(res.message);
+      if (res.delivered) {
+        setPreSignupState({
+          email: targetEmail,
+          delivered: true,
+          configured: res.configured,
+          verificationToken: null,
+          feedback: `6-digit code sent to ${targetEmail}. Enter it in the box above before clicking Sign Up — your account is not created until the code is verified.`,
+        });
+      } else {
+        setPreSignupState(null);
+        setErrorMsg(res.message ?? 'Could not send the verification code right now. Please try again.');
       }
     } finally {
       setBusyProvider(null);
@@ -308,6 +329,29 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
           verificationToken: activeToken,
         });
         setCodeVerified(true);
+
+        let nextGoogleStatus: { state: 'linked' | 'error'; message: string } | null = null;
+        if (isGmailAddress(normalizedEmail) && autoLinkGoogle) {
+          try {
+            await linkAccountProvider('google.com', {
+              emailHint: normalizedEmail,
+              expectedEmail: normalizedEmail,
+            });
+            onProvidersChanged?.();
+            nextGoogleStatus = {
+              state: 'linked',
+              message: 'Google account linked automatically! It now shows as Connected in your Profile.',
+            };
+          } catch (linkErr) {
+            nextGoogleStatus = {
+              state: 'error',
+              message: `${formatAuthError(linkErr)} You can retry linking Google below or anytime in your Profile.`,
+            };
+          }
+        }
+        setGoogleLinkStatus(nextGoogleStatus);
+        onProvidersChanged?.();
+
         setVerifyFeedback(
           'Your 6-digit email code was verified and your account is now registered! You can also click the Firebase email link in your inbox for official verified status (used for multiplayer match history and instructor/admin features).'
         );
@@ -358,11 +402,21 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
     setSuggestSignIn(false);
     setBusyProvider(provider);
     try {
-      if (provider === 'google') await signInWithGoogle(mode);
-      else if (provider === 'github') await signInWithGithub(mode);
-      else if (provider === 'microsoft') await signInWithMicrosoft(mode);
-      else await signInWithFacebook(mode);
-      onSuccess();
+      let providerId: LinkedProviderId = 'google.com';
+      if (provider === 'google') {
+        await signInWithGoogle(mode);
+        providerId = 'google.com';
+      } else if (provider === 'github') {
+        await signInWithGithub(mode);
+        providerId = 'github.com';
+      } else if (provider === 'microsoft') {
+        await signInWithMicrosoft(mode);
+        providerId = 'microsoft.com';
+      } else {
+        await signInWithFacebook(mode);
+        providerId = 'facebook.com';
+      }
+      onSuccess(providerId);
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
       if (
@@ -442,6 +496,29 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
       setVerifyFeedback('Verification link sent again. Check your inbox and spam folder.');
     } catch (err) {
       setVerifyFeedback(formatAuthError(err));
+    } finally {
+      setVerifyBusy(null);
+    }
+  };
+
+  const handleRetryGoogleLink = async () => {
+    if (!awaitingVerification) return;
+    setVerifyBusy('link-google');
+    try {
+      await linkAccountProvider('google.com', {
+        emailHint: awaitingVerification.email,
+        expectedEmail: awaitingVerification.email,
+      });
+      onProvidersChanged?.();
+      setGoogleLinkStatus({
+        state: 'linked',
+        message: 'Google account linked! It now shows as Connected in your Profile.',
+      });
+    } catch (err) {
+      setGoogleLinkStatus({
+        state: 'error',
+        message: formatAuthError(err),
+      });
     } finally {
       setVerifyBusy(null);
     }
@@ -562,9 +639,34 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
             </button>
           </div>
 
+          {googleLinkStatus && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
+                googleLinkStatus.state === 'linked'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+              }`}
+            >
+              <span className="inline-flex items-start gap-2 leading-relaxed">
+                <GoogleMark />
+                <span>{googleLinkStatus.message}</span>
+              </span>
+              {googleLinkStatus.state === 'error' && (
+                <button
+                  type="button"
+                  disabled={verifyBusy !== null}
+                  onClick={handleRetryGoogleLink}
+                  className="px-3 py-1.5 rounded-md bg-cyan-500 text-slate-950 font-semibold text-xs hover:bg-cyan-400 disabled:opacity-50 shrink-0 cursor-pointer"
+                >
+                  {verifyBusy === 'link-google' ? 'Linking...' : 'Link Google'}
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={onSuccess}
+            onClick={() => onSuccess(googleLinkStatus?.state === 'linked' ? 'google.com' : undefined)}
             className="w-full text-center text-xs text-slate-400 hover:text-cyan-400 cursor-pointer pt-1"
           >
             Continue to SyntaxGrid and verify later
@@ -693,24 +795,6 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label htmlFor="auth-school" className="text-xs font-medium text-slate-400">
-                      School / University
-                    </label>
-                    <div className="relative">
-                      <GraduationCap className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        id="auth-school"
-                        type="text"
-                        value={school}
-                        onChange={(e) => setSchool(e.target.value.slice(0, 120))}
-                        placeholder="State University"
-                        autoComplete="organization"
-                        className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 pl-9 pr-3 py-2.5 text-sm text-slate-100"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
                     <label htmlFor="auth-country" className="text-xs font-medium text-slate-400">
                       Country
                     </label>
@@ -730,6 +814,19 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
                         ))}
                       </select>
                     </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="auth-school" className="text-xs font-medium text-slate-400">
+                      School / University
+                    </label>
+                    <SchoolCombobox
+                      id="auth-school"
+                      country={country}
+                      value={school}
+                      onChange={setSchool}
+                      placeholder="Search or type your school"
+                    />
                   </div>
                 </div>
 
@@ -794,6 +891,19 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
                   className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 disabled:opacity-60 pl-9 pr-3.5 py-2.5 text-sm text-slate-100"
                 />
               </div>
+              {isGmailSignup && (
+                <label className="flex items-start gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/8 px-3 py-2 text-[11px] text-cyan-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoLinkGoogle}
+                    onChange={(e) => setAutoLinkGoogle(e.target.checked)}
+                    className="mt-0.5 accent-cyan-400 cursor-pointer"
+                  />
+                  <span className="leading-relaxed">
+                    <span className="font-semibold text-cyan-300">Gmail detected</span> — automatically link your Google account right after creating your account so Google Sign-In works immediately.
+                  </span>
+                </label>
+              )}
             </div>
 
             <div className="space-y-1">
@@ -804,14 +914,23 @@ export function AuthView({ initialMode = 'signin', gateNotice, onSuccess, onBack
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="auth-password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
+                  placeholder={mode === 'signup' ? '8+ chars with A-Z, a-z, 0-9 & symbol' : 'Enter your password'}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 disabled:opacity-60 pl-9 pr-3.5 py-2.5 text-sm text-slate-100"
+                  className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 disabled:opacity-60 pl-9 pr-10 py-2.5 text-sm text-slate-100"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
+              {mode === 'signup' && <PasswordStrengthMeter password={password} />}
             </div>
 
             {mode === 'signup' && (

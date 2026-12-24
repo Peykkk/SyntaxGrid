@@ -12,9 +12,15 @@ import { ProfileView, type ProfileCustomizationUpdate } from './components/Profi
 import { QuizArena } from './components/QuizArena';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar, type NavTab } from './components/Sidebar';
+import { SpecializationModal } from './components/SpecializationModal';
 import { TermsModal } from './components/TermsModal';
 import { BATTLE_CHALLENGES } from './data/battleChallenges';
 import { CORE_QUESTIONS } from './data/multiplayerBank';
+import {
+  buildSpecializationSession,
+  type SpecializationTopic,
+  type SpecializationTrack,
+} from './data/specializations';
 import type {
   BattleRoomState,
   Difficulty,
@@ -57,6 +63,10 @@ import {
   normalizeMasteredItemIds,
 } from './game/learningMap';
 import { buildQuizSession, type QuizSessionItem } from './game/quizSession';
+import {
+  extractLinkedProviderAccounts,
+  extractLinkedProviderIds,
+} from './utils/authProviders';
 import {
   auth,
   ensureUserProfile,
@@ -224,6 +234,8 @@ export default function App() {
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [authGateNotice, setAuthGateNotice] = useState<string | null>(null);
   const [linkedProviders, setLinkedProviders] = useState<string[]>([]);
+  const [linkedProviderAccounts, setLinkedProviderAccounts] = useState<Record<string, string>>({});
+  const [specializationTopic, setSpecializationTopic] = useState<SpecializationTopic | null>(null);
 
   const [termsAcceptedAt, setTermsAcceptedAt] = useState<string | null>(() => loadTermsAcceptedAt());
 
@@ -310,9 +322,10 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const refreshLinkedProviders = useCallback(() => {
+  const refreshLinkedProviders = useCallback((extraProviderId?: string | null) => {
     const current = auth.currentUser;
-    setLinkedProviders(current ? current.providerData.map((p) => p.providerId) : []);
+    setLinkedProviders(current ? extractLinkedProviderIds(current.providerData, extraProviderId) : []);
+    setLinkedProviderAccounts(current ? extractLinkedProviderAccounts(current.providerData) : {});
   }, []);
 
   const handleSelectLevel = useCallback(
@@ -554,7 +567,7 @@ export default function App() {
   }, [flushSave]);
 
   const hydrateAuthenticatedUser = useCallback(
-    async (user: User, shouldResumePending = false): Promise<boolean> => {
+    async (user: User, shouldResumePending = false, extraProviderId?: string | null): Promise<boolean> => {
       if (hydratingRef.current?.uid === user.uid) {
         const ok = await hydratingRef.current.promise;
         if (ok && shouldResumePending && pendingDestRef.current) {
@@ -591,7 +604,8 @@ export default function App() {
           // Commit authenticated user + loaded profile together so saves never run against a guest profile
           latestProfileRef.current = mergedProfile;
           setAuthUser(user);
-          setLinkedProviders(user.providerData.map((p) => p.providerId));
+          setLinkedProviders(extractLinkedProviderIds(user.providerData, extraProviderId));
+          setLinkedProviderAccounts(extractLinkedProviderAccounts(user.providerData));
           setProfile(mergedProfile);
           setSaveError(null);
 
@@ -659,6 +673,7 @@ export default function App() {
         setSaveError(null);
         setAuthUser(null);
         setLinkedProviders([]);
+        setLinkedProviderAccounts({});
         const guest = loadGuestProfile();
         setProfile(guest);
         latestProfileRef.current = guest;
@@ -851,6 +866,29 @@ export default function App() {
       launchQuizDirect(topic, levelOverride);
     },
     [isAuthenticated, selectedLevel, openAuthView, checkRestrictionBlocked, launchQuizDirect]
+  );
+
+  const handleStartSpecialization = useCallback(
+    (track: SpecializationTrack, level: Difficulty) => {
+      setSpecializationTopic(null);
+      if (!isAuthenticated) {
+        pendingDestRef.current = { type: 'quiz', topic: track.topic, level };
+        openAuthView('signin', `Sign in or create an account to practice ${track.name}.`);
+        return;
+      }
+      if (checkRestrictionBlocked()) return;
+      const mastered = normalizeMasteredItemIds(latestProfileRef.current.masteredItemIds);
+      const targetLevel = isMapLevelUnlocked(level, mastered, customQuestions)
+        ? level
+        : getHighestUnlockedMapLevel(mastered, customQuestions);
+      handleSelectLevel(targetLevel);
+      setQuizTopic(track.topic);
+      setQuizTitle(`${track.name} · ${targetLevel[0].toUpperCase()}${targetLevel.slice(1)} Focus`);
+      setQuizItems(buildSpecializationSession(track.id, targetLevel, 12));
+      setQuizRunKey((k) => k + 1);
+      goToTab('quiz');
+    },
+    [isAuthenticated, customQuestions, openAuthView, checkRestrictionBlocked, handleSelectLevel, goToTab]
   );
 
   const handleStartMapNode = useCallback(
@@ -1287,6 +1325,7 @@ export default function App() {
               restrictedUntil={profile.restrictedUntil ?? 0}
               onChangeLevel={handleSelectLevel}
               onStartQuiz={startQuiz}
+              onOpenSpecialization={(topic) => setSpecializationTopic(topic)}
               onOpenMap={openMap}
               onOpenMultiplayer={openProtectedMultiplayer}
               onOpenLabs={openProtectedLabs}
@@ -1313,14 +1352,15 @@ export default function App() {
               key={authMode}
               initialMode={authMode}
               gateNotice={authGateNotice}
-              onSuccess={() => {
+              onSuccess={(linkedProviderId) => {
                 if (auth.currentUser) {
-                  void hydrateAuthenticatedUser(auth.currentUser, true);
+                  void hydrateAuthenticatedUser(auth.currentUser, true, linkedProviderId);
                 } else {
                   resumePendingDestination();
                 }
-                refreshLinkedProviders();
+                refreshLinkedProviders(linkedProviderId);
               }}
+              onProvidersChanged={() => refreshLinkedProviders()}
               onBack={() => {
                 pendingDestRef.current = null;
                 setAuthGateNotice(null);
@@ -1401,6 +1441,7 @@ export default function App() {
               profile={profile}
               isAuthenticated={isAuthenticated}
               linkedProviders={linkedProviders}
+              linkedProviderAccounts={linkedProviderAccounts}
               onProvidersChanged={refreshLinkedProviders}
               onSignIn={handleSignIn}
               onSignOut={handleSignOut}
@@ -1481,6 +1522,26 @@ export default function App() {
           </div>
         </footer>
       </div>
+
+      {specializationTopic && (
+        <SpecializationModal
+          topic={specializationTopic}
+          selectedLevel={selectedLevel}
+          masteredItemIds={normalizeMasteredItemIds(profile.masteredItemIds)}
+          customQuestions={customQuestions}
+          onChangeLevel={handleSelectLevel}
+          onStartTrack={handleStartSpecialization}
+          onStartGeneral={(topic, lvl) => {
+            setSpecializationTopic(null);
+            startQuiz(topic, lvl);
+          }}
+          onOpenMap={(topic) => {
+            setSpecializationTopic(null);
+            openMap(topic);
+          }}
+          onClose={() => setSpecializationTopic(null)}
+        />
+      )}
     </div>
   );
 }

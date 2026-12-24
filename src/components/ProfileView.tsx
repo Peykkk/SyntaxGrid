@@ -60,8 +60,10 @@ import {
   validateCountry,
   validateSchool,
 } from '../utils/profileMedia';
+import { isGmailAddress } from '../utils/authProviders';
 import { FacebookMark, GithubMark, GoogleMark, MicrosoftMark } from './AuthView';
 import { BadgeIcon } from './BadgeIcon';
+import { SchoolCombobox } from './SchoolCombobox';
 
 export interface ProfileCustomizationUpdate {
   displayName: string;
@@ -78,6 +80,7 @@ interface ProfileViewProps {
   profile: UserProfile;
   isAuthenticated: boolean;
   linkedProviders: string[];
+  linkedProviderAccounts?: Record<string, string>;
   onProvidersChanged: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -94,6 +97,7 @@ export function ProfileView({
   profile,
   isAuthenticated,
   linkedProviders,
+  linkedProviderAccounts = {},
   onProvidersChanged,
   onSignIn,
   onSignOut,
@@ -302,7 +306,11 @@ export function ProfileView({
     setLinkSuccess(null);
     setLinkBusy(providerId);
     try {
-      const { verificationEmailSent } = await linkAccountProvider(providerId);
+      const options =
+        providerId === 'google.com' && isGmailAddress(profile.email)
+          ? { emailHint: profile.email, expectedEmail: profile.email }
+          : undefined;
+      const { verificationEmailSent } = await linkAccountProvider(providerId, options);
       onProvidersChanged();
       setLinkSuccess(
         verificationEmailSent
@@ -619,14 +627,14 @@ export function ProfileView({
                 <label htmlFor="school-input" className="text-xs font-medium text-slate-400">
                   School / University
                 </label>
-                <input
+                <SchoolCombobox
                   id="school-input"
-                  type="text"
+                  country={countryInput}
                   value={schoolInput}
+                  onChange={setSchoolInput}
                   onFocus={() => setEditing(true)}
-                  onChange={(e) => setSchoolInput(e.target.value.slice(0, 120))}
                   placeholder="Your school or university"
-                  className="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 px-3.5 py-2 text-sm text-slate-100"
+                  inputClassName="w-full rounded-lg bg-[#090B0E] border border-[#232B36] focus:border-cyan-400 pl-9 pr-8 py-2 text-sm text-slate-100"
                 />
               </div>
 
@@ -875,17 +883,26 @@ export function ProfileView({
                 ] as const
               ).map((p) => {
                 const isLinked = linkedProviders.includes(p.id);
+                const linkedEmail = linkedProviderAccounts[p.id];
+                const isRecommendedGmail = p.id === 'google.com' && !isLinked && isGmailAddress(profile.email);
                 return (
                   <div
                     key={p.id}
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-[#0D1117] border border-[#1E2530]"
                   >
-                    <div className="flex items-center gap-2.5 text-sm font-medium text-slate-200">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       {p.icon}
-                      <span>{p.label}</span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-200">{p.label}</div>
+                        {isLinked && linkedEmail ? (
+                          <div className="text-[11px] text-slate-400 truncate">{linkedEmail}</div>
+                        ) : isRecommendedGmail ? (
+                          <div className="text-[11px] text-cyan-400/90">Recommended for your @gmail.com email</div>
+                        ) : null}
+                      </div>
                     </div>
                     {isLinked ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         Connected
                       </span>
@@ -894,7 +911,7 @@ export function ProfileView({
                         type="button"
                         disabled={!isAuthenticated || linkBusy !== null}
                         onClick={() => handleLinkProvider(p.id, p.label)}
-                        className="px-3 py-1 rounded-md bg-[#171C24] border border-[#2C3644] text-xs font-medium text-slate-200 hover:border-cyan-500/60 disabled:opacity-45 cursor-pointer"
+                        className="px-3 py-1 rounded-md bg-[#171C24] border border-[#2C3644] text-xs font-medium text-slate-200 hover:border-cyan-500/60 disabled:opacity-45 cursor-pointer shrink-0"
                       >
                         {linkBusy === p.id ? 'Linking...' : 'Link'}
                       </button>

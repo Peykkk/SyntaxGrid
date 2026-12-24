@@ -26,6 +26,7 @@ interface HomeViewProps {
   restrictedUntil: number;
   onChangeLevel: (level: Difficulty) => void;
   onStartQuiz: (topic: TopicId | 'mixed', level?: Difficulty) => void;
+  onOpenSpecialization?: (topic: 'programming' | 'database') => void;
   onOpenMap: (topic?: TopicId) => void;
   onOpenMultiplayer: () => void;
   onOpenLabs: (level?: Difficulty) => void;
@@ -71,6 +72,7 @@ export function HomeView({
   restrictedUntil,
   onChangeLevel,
   onStartQuiz,
+  onOpenSpecialization,
   onOpenMap,
   onOpenMultiplayer,
   onOpenLabs,
@@ -350,10 +352,22 @@ export function HomeView({
 
                     <button
                       type="button"
-                      onClick={() => onStartQuiz(topicId, selectedLevel)}
+                      onClick={() => {
+                        if ((topicId === 'programming' || topicId === 'database') && onOpenSpecialization) {
+                          onOpenSpecialization(topicId);
+                        } else {
+                          onStartQuiz(topicId, selectedLevel);
+                        }
+                      }}
                       className="w-full inline-flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#171C24] border border-[#26303D] text-sm font-medium text-slate-100 hover:border-cyan-500/60 hover:text-cyan-300 transition-colors cursor-pointer"
                     >
-                      <span>Start {meta.shortTitle} Quiz</span>
+                      <span>
+                        {topicId === 'programming'
+                          ? 'Choose Language & Start'
+                          : topicId === 'database'
+                            ? 'Choose Database & Start'
+                            : `Start ${meta.shortTitle} Quiz`}
+                      </span>
                       <ArrowRight className="w-4 h-4 shrink-0" />
                     </button>
 

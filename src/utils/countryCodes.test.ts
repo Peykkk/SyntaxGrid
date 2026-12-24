@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   formatPhoneWithCountry,
   getCountryDialCode,
+  normalizePhoneKey,
   splitPhoneByCountry,
   validatePhoneForCountry,
 } from './countryCodes';
@@ -42,4 +43,11 @@ test('validatePhoneForCountry checks presence, digit length, and country dial co
   assert.notEqual(validatePhoneForCountry('', 'Philippines', true), null);
   assert.equal(validatePhoneForCountry('', 'Philippines', false), null);
   assert.notEqual(validatePhoneForCountry('123', 'Philippines', true), null);
+});
+
+test('normalizePhoneKey canonicalizes phone formatting variants for uniqueness checks', () => {
+  assert.equal(normalizePhoneKey('+63 917 555 0192', 'Philippines'), '639175550192');
+  assert.equal(normalizePhoneKey('917-555-0192', 'Philippines'), '639175550192');
+  assert.equal(normalizePhoneKey('+63 (917) 555-0192'), '639175550192');
+  assert.equal(normalizePhoneKey('123'), '');
 });

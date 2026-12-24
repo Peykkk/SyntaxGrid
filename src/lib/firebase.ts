@@ -14,6 +14,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  unlink,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -39,6 +40,7 @@ import type { LeaderboardEntry, MultiplayerMode, QuizQuestion, UserProfile, User
 import { createEmptyLevelStats } from '../game/adaptiveLearning';
 import { createInitialProfile } from '../game/engine';
 import { normalizeMasteredItemIds } from '../game/learningMap';
+import { normalizePhoneKey } from '../utils/countryCodes';
 import { normalizeImageUrl } from '../utils/profileMedia';
 import {
   buildLeaderboardPayload,
@@ -65,7 +67,8 @@ const facebookProvider = new FacebookAuthProvider();
 const microsoftProvider = new OAuthProvider('microsoft.com');
 microsoftProvider.setCustomParameters({ prompt: 'select_account' });
 
-export type LinkedProviderId = 'google.com' | 'github.com' | 'facebook.com' | 'microsoft.com';
+import type { LinkedProviderId } from '../utils/authProviders';
+export type { LinkedProviderId };
 
 export enum OperationType {
   CREATE = 'create',
@@ -196,6 +199,29 @@ export async function computeEmailHash(email: string): Promise<string> {
     .join('');
 }
 
+export async function computePhoneHash(phone: string, country?: string): Promise<string> {
+  const key = normalizePhoneKey(phone, country);
+  if (!key) return '';
+  const data = new TextEncoder().encode(`phone:${key}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function isPhoneClaimTakenByOther(phone: string, currentUid: string, country?: string): Promise<boolean> {
+  const hash = await computePhoneHash(phone, country);
+  if (!hash) return false;
+  try {
+    const snap = await getDoc(doc(db, 'phoneClaims', hash));
+    return snap.exists() && snap.data().uid !== currentUid;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'permission-denied') return true;
+    return false;
+  }
+}
+
 async function isEmailClaimTakenByOther(email: string, currentUid: string): Promise<boolean> {
   const normalized = email.trim().toLowerCase();
   if (!normalized || normalized.endsWith('@unknown.local')) return false;
@@ -305,6 +331,10 @@ async function signInWithOAuthProvider(
         );
       }
       throw new Error(formatFirestoreSaveError(ensureErr));
+    }
+
+    if (!cred.user.providerData.some((p) => p.providerId === providerId)) {
+      await cred.user.reload().catch(() => {});
     }
 
     if (!cred.user.emailVerified && cred.user.email) {
@@ -482,6 +512,17 @@ export async function signUpWithEmail(params: {
       );
     }
 
+    if (params.phoneNumber.trim() && (await isPhoneClaimTakenByOther(params.phoneNumber, cred.user.uid, params.country))) {
+      if (info?.isNewUser) {
+        await deleteUser(cred.user).catch(() => {});
+      }
+      await signOut(auth).catch(() => {});
+      throw makeAuthError(
+        'auth/phone-already-in-use',
+        'This phone number is already registered to another SyntaxGrid account. Please use a different phone number.'
+      );
+    }
+
     await updateProfile(cred.user, { displayName: safeName }).catch(() => {});
 
     try {
@@ -500,7 +541,7 @@ export async function signUpWithEmail(params: {
       if (isDuplicateAccountFirestoreError(ensureErr)) {
         throw makeAuthError(
           'auth/email-already-in-use',
-          'An account with this email already exists or is already linked. Duplicate accounts are not allowed—please sign in instead.'
+          'An account with this email or phone number already exists. Duplicate accounts are not allowed.'
         );
       }
       throw new Error(formatFirestoreSaveError(ensureErr));
@@ -527,12 +568,44 @@ export async function signUpWithEmail(params: {
   }
 }
 
-export async function linkAccountProvider(providerId: LinkedProviderId) {
+export interface LinkAccountOptions {
+  emailHint?: string;
+  expectedEmail?: string;
+}
+
+export async function linkAccountProvider(
+  providerId: LinkedProviderId,
+  options?: LinkAccountOptions
+) {
   if (!auth.currentUser) {
     throw new Error('Sign in first to link another provider.');
   }
-  const provider = getOAuthProvider(providerId);
+  const emailHint = options?.emailHint?.trim().toLowerCase();
+  const provider =
+    providerId === 'google.com' && emailHint
+      ? (() => {
+          const hintedGoogle = new GoogleAuthProvider();
+          hintedGoogle.setCustomParameters({ prompt: 'select_account', login_hint: emailHint });
+          return hintedGoogle;
+        })()
+      : getOAuthProvider(providerId);
+
   const cred = await linkWithPopup(auth.currentUser, provider);
+  await cred.user.reload().catch(() => {});
+
+  const linkedEntry = cred.user.providerData.find((p) => p.providerId === providerId);
+  const linkedEmail = (linkedEntry?.email ?? '').trim().toLowerCase();
+
+  const expectedEmail = options?.expectedEmail?.trim().toLowerCase();
+  if (expectedEmail && linkedEmail && linkedEmail !== expectedEmail) {
+    await unlink(cred.user, providerId).catch(() => {});
+    await cred.user.reload().catch(() => {});
+    throw makeAuthError(
+      'auth/email-mismatch',
+      `Please select the Google account matching ${expectedEmail} (you selected ${linkedEmail}).`
+    );
+  }
+
   let verificationEmailSent = false;
   if (cred.user.email && !cred.user.emailVerified) {
     const [linkRes, codeRes] = await Promise.allSettled([
@@ -543,7 +616,7 @@ export async function linkAccountProvider(providerId: LinkedProviderId) {
       linkRes.status === 'fulfilled' ||
       (codeRes.status === 'fulfilled' && codeRes.value.delivered);
   }
-  return { cred, verificationEmailSent };
+  return { cred, verificationEmailSent, linkedEmail };
 }
 
 export interface VerificationCodeDeliveryResult {
@@ -747,6 +820,15 @@ export async function ensureUserProfile(user: {
         createdAt: serverTimestamp(),
       });
     }
+    if (initial.phoneNumber) {
+      const phoneHash = await computePhoneHash(initial.phoneNumber, initial.country);
+      if (phoneHash) {
+        batch.set(doc(db, 'phoneClaims', phoneHash), {
+          uid: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
     batch.set(ref, {
       ...initial,
       createdAt: serverTimestamp(),
@@ -778,7 +860,40 @@ export async function saveUserProgressAndLeaderboard(profile: UserProfile): Prom
   });
 
   try {
+    const existingSnap = await getDoc(doc(db, 'users', uid)).catch(() => null);
+    const prevPhone =
+      existingSnap?.exists() && typeof existingSnap.data().phoneNumber === 'string'
+        ? existingSnap.data().phoneNumber
+        : '';
+    const prevCountry =
+      existingSnap?.exists() && typeof existingSnap.data().country === 'string'
+        ? existingSnap.data().country
+        : undefined;
+    const prevPhoneHash = prevPhone ? await computePhoneHash(prevPhone, prevCountry) : '';
+    const nextPhoneHash = payload.phoneNumber
+      ? await computePhoneHash(payload.phoneNumber, payload.country)
+      : '';
+
+    if (nextPhoneHash && nextPhoneHash !== prevPhoneHash) {
+      const taken = await isPhoneClaimTakenByOther(payload.phoneNumber, uid, payload.country);
+      if (taken) {
+        throw makeAuthError(
+          'auth/phone-already-in-use',
+          'That phone number is already registered to another SyntaxGrid account.'
+        );
+      }
+    }
+
     const batch = writeBatch(db);
+    if (nextPhoneHash && nextPhoneHash !== prevPhoneHash) {
+      batch.set(doc(db, 'phoneClaims', nextPhoneHash), {
+        uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    if (prevPhoneHash && prevPhoneHash !== nextPhoneHash) {
+      batch.delete(doc(db, 'phoneClaims', prevPhoneHash));
+    }
     batch.update(doc(db, 'users', uid), {
       ...payload,
       updatedAt: serverTimestamp(),
@@ -788,6 +903,10 @@ export async function saveUserProgressAndLeaderboard(profile: UserProfile): Prom
     });
     await batch.commit();
   } catch (error) {
+    const errCode = (error as { code?: string })?.code ?? '';
+    if (errCode === 'auth/phone-already-in-use') {
+      throw error;
+    }
     const { code, message } = extractRawFirestoreError(error);
     const isNotFound = code === 'not-found' || /no document to update|not-found/i.test(message);
     if (isNotFound && current) {
